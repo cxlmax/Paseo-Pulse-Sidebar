@@ -8,6 +8,7 @@ export const sidebarTitles = defineSettings({
   schema: z.object({
     names: z.record(z.string(), z.string()).default({}),
     previews: z.record(z.string(), z.boolean()).default({}),
+    projectAliases: z.record(z.string(), z.string()).default({}),
   }),
 });
 

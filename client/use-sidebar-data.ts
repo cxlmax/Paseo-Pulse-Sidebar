@@ -6,6 +6,7 @@ import { activityKey, resolveInputActivity, withWorkspaceSignals } from "./activ
 import { conversationIndex, orderSidebarRows, pinnedKey } from "./conversations";
 import { useHistory } from "./history";
 import { useSidebarOrder } from "./sidebar-order";
+import { taskKey } from "./task-list";
 
 export function isAttachedSubagent(agent: PluginAgentSnapshot) {
   return agent.parentAgentId != null || agent.parentAgent != null;
@@ -13,7 +14,7 @@ export function isAttachedSubagent(agent: PluginAgentSnapshot) {
 
 export function useSidebarData(menuOpen: boolean) {
   const hosts = useHosts();
-  const history = useHistory(hosts);
+  const { history, archivedKeys, workspacesWithArchives, markArchived } = useHistory(hosts);
   const projectGroups = useProjects({ orderBy: "displayName", groupBy: (item) => item.hostId });
   const workspaceGroups = useWorkspaces({
     where: (item) => !item.archivingAt && !item.background,
@@ -29,17 +30,11 @@ export function useSidebarData(menuOpen: boolean) {
   );
   const isTaskConversation = useCallback(
     (item: PluginAgentSnapshot) =>
-      !isAttachedSubagent(item) && !item.background && visibleWorkspaces.has(item.workspace.key),
-    [visibleWorkspaces],
+      !isAttachedSubagent(item) && !item.background && !archivedKeys.has(taskKey(item.ref)) &&
+      visibleWorkspaces.has(item.workspace.key),
+    [archivedKeys, visibleWorkspaces],
   );
   const hostIndex = useMemo(() => new Map(hosts.map((host) => [host.serverId, host])), [hosts]);
-  const workspaceSignals = useWorkspaces({
-    where: (item) =>
-      item.indicator !== "done" &&
-      visibleWorkspaces.has(item.ref.key) &&
-      hostIndex.get(item.hostId)?.status === "online",
-    groupBy: (item) => item.indicator,
-  });
   const agentGroups = useAgents({
     where: (item) => visibleWorkspaces.has(item.workspace.key),
     groupBy: (item) => {
@@ -60,6 +55,18 @@ export function useSidebarData(menuOpen: boolean) {
     () => conversationIndex(agentGroups, history, visibleWorkspaces),
     [agentGroups, history, visibleWorkspaces],
   );
+  const archiveOnly = useMemo(() => {
+    const hidden = new Set(workspacesWithArchives);
+    for (const key of agentIndex.agents.keys()) hidden.delete(key);
+    return hidden;
+  }, [agentIndex, workspacesWithArchives]);
+  const workspaceSignals = useWorkspaces({
+    where: (item) =>
+      item.indicator !== "done" &&
+      visibleWorkspaces.has(item.ref.key) && !archiveOnly.has(item.ref.key) &&
+      hostIndex.get(item.hostId)?.status === "online",
+    groupBy: (item) => item.indicator,
+  });
   const { activityIndex, inferredInput } = useMemo(() => {
     const pending = workspaceSignals.find((group) => group.key === "needs_input")?.items ?? [];
     const { index, inferred } = resolveInputActivity(agentIndex.signals, pending);
@@ -69,8 +76,8 @@ export function useSidebarData(menuOpen: boolean) {
     };
   }, [agentIndex, workspaceSignals]);
   const rows = useMemo(
-    () => orderSidebarRows(projectGroups, workspaceGroups, agentIndex, activityIndex),
-    [projectGroups, workspaceGroups, agentIndex, activityIndex],
+    () => orderSidebarRows(projectGroups, workspaceGroups, agentIndex, activityIndex, archiveOnly),
+    [projectGroups, workspaceGroups, agentIndex, activityIndex, archiveOnly],
   );
   const ordered = useSidebarOrder(rows, menuOpen);
   const isConversationAvailable = useCallback(
@@ -79,7 +86,7 @@ export function useSidebarData(menuOpen: boolean) {
     [hostIndex, isTaskConversation],
   );
   return {
-    ...ordered, hosts, history, hostIndex, activityIndex, inferredInput, isConversationAvailable,
-    empty: projectGroups.length === 0 && workspaceGroups.length === 0,
+    ...ordered, hosts, history, archivedKeys, markArchived, hostIndex, activityIndex, inferredInput, isConversationAvailable,
+    empty: projectGroups.length === 0 && ordered.workspaceIndex.size === 0,
   };
 }

@@ -1,7 +1,7 @@
 import { useEffect, type ComponentType } from "react";
 import { useTranslation, type AgentRef } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { ConversationRename } from "./conversation-rename";
+import { NameDialog } from "./name-dialog";
 import { messages } from "./messages";
 
 interface AgentTab {
@@ -91,10 +91,10 @@ export function NativeRename({
   };
 
   return (
-    <ConversationRename
+    <NameDialog
       initialTitle={props.initialTitle}
       colors={colors}
-      rename={rename}
+      onSave={rename}
       close={props.close}
     />
   );

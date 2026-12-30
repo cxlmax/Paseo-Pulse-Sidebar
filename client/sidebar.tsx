@@ -47,9 +47,10 @@ import { useTaskLists } from "./long-term-tasks";
 import { taskKey } from "./task-list";
 import { useLatestText } from "./message-preview";
 import { useRecentReplies } from "./recent-replies";
-import { useSidebarTitles, type TitleNames } from "./sidebar-titles";
+import { projectLabel, useSidebarTitles, type TitleNames } from "./sidebar-titles";
 import type { HistoryRow } from "./history";
 import { messages } from "./messages";
+import { NameDialog } from "./name-dialog";
 import {
   isNightNotebook,
   nightNotebookFlash,
@@ -490,6 +491,7 @@ function RowStatus({
 interface ConversationRows {
   titleNames: TitleNames;
   history: ReadonlyMap<string, HistoryRow>;
+  archivedKeys: ReadonlySet<string>;
   openWorkspace(reference: WorkspaceRef): void;
   hosts: ReadonlyMap<string, PluginHostSummary>;
   inferredInput: ReadonlySet<string>;
@@ -623,6 +625,8 @@ interface SidebarTree {
   presentation: Presentation;
   conversations: ConversationRows;
   disclosure: DisclosureFor;
+  projectAliases: Readonly<Record<string, string>>;
+  editProjectAlias(key: string, name: string): void;
   showWorkspaceMenu(selection: WorkspaceMenuSelection): void;
 }
 
@@ -631,17 +635,20 @@ function WorkspaceRow({
   agentRef,
   depth,
   tree,
+  taskPresentation,
 }: {
   reference: WorkspaceRef;
   agentRef?: AgentRef;
   depth: number;
   tree: SidebarTree;
+  taskPresentation?: Presentation;
 }) {
   const workspace = useWorkspace(reference);
   const openExplorer = useRpc(openExplorerRpc);
   const toast = useToast();
   const { t: translate } = useTranslation(messages);
-  const { view, presentation, conversations, showWorkspaceMenu } = tree;
+  const { view, conversations, showWorkspaceMenu } = tree;
+  const presentation = taskPresentation ?? tree.presentation;
   const agentRefs = tree.agents.get(reference.key) ?? [];
   const title = workspace?.title?.trim() || workspace?.name || "";
   const hostLabel = conversations.hosts.get(reference.hostId)?.label ?? reference.hostId;
@@ -662,6 +669,7 @@ function WorkspaceRow({
       <AgentRow
         reference={agentRef}
         workspaceMenu={show}
+        taskRow={Boolean(taskPresentation)}
         depth={depth}
         active={selected && (view.active.agent?.key === agentRef.key || (!view.active.agent && agentRefs.length === 1))}
         open={view.navigation.openAgent}
@@ -761,6 +769,8 @@ function ProjectSection({ reference, tree }: { reference: ProjectRef; tree: Side
     [reference, tree.view.navigation],
   );
   if (!project) return null;
+  const aliasKey = JSON.stringify([reference.hostId, reference.id]);
+  const label = projectLabel(project.displayName, tree.projectAliases[aliasKey]);
   const disclosure = tree.disclosure(`project:${reference.key}`);
   const projectWorkspaces = tree.workspaces.get(reference.key);
   const states = workspaceActivity(tree.activityIndex, projectWorkspaces);
@@ -768,7 +778,7 @@ function ProjectSection({ reference, tree }: { reference: ProjectRef; tree: Side
   return (
     <View>
       <GroupHeading
-        label={project.displayName}
+        label={label}
         disclosure={disclosure}
         presentation={tree.presentation}
         testID={`plan-a-project-${reference.hostId}:${reference.id}`}
@@ -777,7 +787,13 @@ function ProjectSection({ reference, tree }: { reference: ProjectRef; tree: Side
         depth={1}
       >
         <IconButton
-          label={translate("newWorkspace", { project: project.displayName })}
+          label={translate("editProjectAlias", { project: label })}
+          icon="Pencil"
+          presentation={tree.presentation}
+          onPress={() => tree.editProjectAlias(aliasKey, project.displayName)}
+        />
+        <IconButton
+          label={translate("newWorkspace", { project: label })}
           icon="Plus"
           presentation={tree.presentation}
           onPress={open}
@@ -799,6 +815,7 @@ const taskColors = {
   light: {
     longTerm: { background: "#cde9d7", pressed: "#c2e0ce" },
     recent: { background: "#dce6fa", pressed: "#d0dff8" },
+    latest: { background: "#ede5fa", pressed: "#e0d4f5" },
     foreground: "#242b28",
     foregroundMuted: "#354a40",
     emphasis: { foreground: "#206446", background: "#e9f3ec" },
@@ -807,6 +824,7 @@ const taskColors = {
   dark: {
     longTerm: { background: "#234636", pressed: "#2b503f" },
     recent: { background: "#232f50", pressed: "#2a395d" },
+    latest: { background: "#372b4b", pressed: "#463760" },
     foreground: "#e6ebe9",
     foregroundMuted: "#d0dbd5",
     emphasis: { foreground: "#7bcea3", background: "#2b3a32" },
@@ -819,7 +837,15 @@ const notebookMenuEmphasis = {
   background: nightNotebookTheme.colors.sidebarSelected,
 };
 
-function taskSectionAppearance(kind: "longTerm" | "recent", base: Presentation, dark: boolean) {
+const taskSections = {
+  longTerm: { testID: "plan-a-long-term", icon: "Pin" },
+  recent: { testID: "plan-a-recent", icon: "Clock3" },
+  latest: { testID: "plan-a-latest-tasks", icon: "MessageSquare" },
+} as const;
+
+type TaskKind = keyof typeof taskSections;
+
+function taskSectionAppearance(kind: TaskKind, base: Presentation, dark: boolean) {
   const palette = dark ? taskColors.dark : taskColors.light;
   const notebookSection = base.notebook ? nightNotebookTasks[kind] : undefined;
   const { background, pressed } = notebookSection ?? palette[kind];
@@ -857,7 +883,7 @@ function TaskSection({
   empty,
   children,
 }: {
-  kind: "longTerm" | "recent";
+  kind: TaskKind;
   count: number;
   disclosure: Disclosure;
   sectionAppearance: ReturnType<typeof taskSectionAppearance>;
@@ -869,12 +895,12 @@ function TaskSection({
   const { presentation, frameStyle, titleStyle } = sectionAppearance;
   const { colors, notebook, themed } = presentation;
   const buttonStyle = useRowButtonStyle(presentation, 0);
-  const longTerm = kind === "longTerm";
+  const section = taskSections[kind];
   const { running } = activity;
   const unread = !disclosure.open && activity.unread;
   const showHint = !running && !unread;
   return (
-    <View testID={longTerm ? "plan-a-long-term" : "plan-a-recent"} style={frameStyle}>
+    <View testID={section.testID} style={frameStyle}>
       <View style={unread ? themed.frame : styles.groupRow}>
         {unread ? <SidebarActivityFill activity="attention" presentation={presentation} /> : null}
         <Pressable
@@ -898,9 +924,9 @@ function TaskSection({
           />
           {!notebook ? (
             <Icon
-              name={longTerm ? "Pin" : "Clock3"}
+              name={section.icon}
               size={13}
-              color={longTerm ? colors.accent : colors.foregroundMuted}
+              color={kind === "longTerm" ? colors.accent : colors.foregroundMuted}
             />
           ) : null}
           <Text numberOfLines={1} style={titleStyle}>
@@ -915,7 +941,7 @@ function TaskSection({
           ) : null}
           {!notebook && showHint ? (
             <Text numberOfLines={1} style={themed.manual}>
-              {translate("manualOnly")}
+              {translate(kind === "latest" ? "byReplyTime" : "manualOnly")}
             </Text>
           ) : null}
           <Text style={themed.count}>{count}</Text>
@@ -958,20 +984,34 @@ function TaskShelf({
 }) {
   const { t: translate } = useTranslation(messages);
   const { presentation, conversations, disclosure, view } = tree;
+  const latest = useRecentReplies(
+    conversations.hosts,
+    tree.groupRows,
+    tree.activityIndex,
+    tree.taskKeys,
+    tree.hold,
+  );
   const pinnedSubagents = useAgents({
     where: (item) => isAttachedSubagent(item) && lists.pinnedKeys.has(taskKey(item.ref)),
   });
   const longTerm = useMemo(() => {
-    if (pinnedSubagents.length === 0) return lists.tasks;
+    if (!pinnedSubagents.length && !conversations.archivedKeys.size) return lists.tasks;
     const hiddenKeys = new Set(pinnedSubagents.map(taskKey));
-    return lists.tasks.filter(({ reference }) => !hiddenKeys.has(taskKey(reference)));
-  }, [lists.tasks, pinnedSubagents]);
+    return lists.tasks.filter(({ reference }) => {
+      const key = taskKey(reference);
+      return !hiddenKeys.has(key) && !conversations.archivedKeys.has(key);
+    });
+  }, [lists.tasks, pinnedSubagents, conversations.archivedKeys]);
   const longTermAppearance = useMemo(
     () => taskSectionAppearance("longTerm", presentation, dark),
     [dark, presentation],
   );
   const recentAppearance = useMemo(
     () => taskSectionAppearance("recent", presentation, dark),
+    [dark, presentation],
+  );
+  const latestAppearance = useMemo(
+    () => taskSectionAppearance("latest", presentation, dark),
     [dark, presentation],
   );
   const { notebook, colors } = presentation;
@@ -986,6 +1026,7 @@ function TaskShelf({
   const active = view.active.agent?.key;
   const longTermGroup = disclosure("long-term");
   const recentGroup = disclosure("recent");
+  const latestGroup = disclosure("latest-tasks");
   const longTermActivity = useMemo(
     () =>
       taskActivity(
@@ -1053,11 +1094,36 @@ function TaskShelf({
       >
         {recent.map((reference) => taskRow(reference, lists.snapshots?.[taskKey(reference)]))}
       </TaskSection>
+      <View style={dividerStyle} />
+      <TaskSection
+        kind="latest"
+        sectionAppearance={latestAppearance}
+        disclosure={latestGroup}
+        activity={taskActivity(tree.activityIndex, latest.map((row) => row.agent))}
+        count={latest.length}
+        empty={translate("latestEmpty")}
+      >
+        {latest.map(({ agent, workspace }) => (
+          <HostEffectContext.Provider
+            key={agent.key}
+            value={hostIconEffects[hostIcons[agent.hostId] ?? "Server"]}
+          >
+            <WorkspaceRow
+              reference={workspace}
+              agentRef={agent}
+              depth={0}
+              tree={tree}
+              taskPresentation={latestAppearance.presentation}
+            />
+          </HostEffectContext.Provider>
+        ))}
+      </TaskSection>
     </View>
   );
 }
 
 type SidebarMenuSelection =
+  | { kind: "project"; key: string; name: string; alias: string }
   | ({ kind: "conversation" } & ConversationMenuSelection)
   | ({ kind: "workspace" } & WorkspaceMenuSelection);
 
@@ -1067,13 +1133,18 @@ export function PlanASidebar(view: PluginSidebarViewProps) {
   const settings = useSettings(appearance);
   const sections = useSettings(expandedSections);
   const lists = useTaskLists();
-  const { names: titleNames, setTitlePreference } = useSidebarTitles(lists);
+  const { names: titleNames, setTitlePreference, projectAliases, setProjectAlias } = useSidebarTitles(lists);
   const [menu, setMenu] = useState<SidebarMenuSelection | null>(null);
   const {
-    hosts, history, hostIndex, projectIndex, workspaceIndex, agents, groupRows,
+    hosts, history, archivedKeys, markArchived, hostIndex, projectIndex, workspaceIndex, agents, groupRows,
     pinned: pinnedWorkspaces, hold, scrollEvents, activityIndex, inferredInput, isConversationAvailable, empty,
   } = useSidebarData(menu !== null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  const editProjectAlias = useCallback(
+    (key: string, name: string) =>
+      setMenu({ kind: "project", key, name, alias: projectAliases[key] ?? "" }),
+    [projectAliases],
+  );
   const showConversationMenu = useCallback(
     (selection: ConversationMenuSelection) => setMenu({ kind: "conversation", ...selection }),
     [],
@@ -1130,16 +1201,17 @@ export function PlanASidebar(view: PluginSidebarViewProps) {
     }
     const rows: AgentRef[] = [];
     for (const key of lists.recentOrder.keys()) {
-      if (lists.pinnedKeys.has(key)) continue;
+      if (lists.pinnedKeys.has(key) || archivedKeys.has(key)) continue;
       const reference = visible.get(key) ?? lists.snapshots?.[key]?.reference;
       if (reference) rows.push(reference);
     }
     return rows;
-  }, [agents, lists.recentOrder, lists.pinnedKeys, lists.snapshots]);
+  }, [agents, lists.recentOrder, lists.pinnedKeys, lists.snapshots, archivedKeys]);
   const web = platform === "web";
   const conversations = useMemo<ConversationRows>(
     () => ({
       history,
+      archivedKeys,
       titleNames,
       openWorkspace: view.navigation.openWorkspace,
       hosts: hostIndex,
@@ -1148,7 +1220,7 @@ export function PlanASidebar(view: PluginSidebarViewProps) {
       web,
       showMenu: showConversationMenu,
     }),
-    [history, titleNames, view.navigation.openWorkspace, hostIndex, inferredInput, lists.pinnedKeys, showConversationMenu, web],
+    [history, archivedKeys, titleNames, view.navigation.openWorkspace, hostIndex, inferredInput, lists.pinnedKeys, showConversationMenu, web],
   );
   const disclosure = useMemo(
     () =>
@@ -1173,6 +1245,8 @@ export function PlanASidebar(view: PluginSidebarViewProps) {
       presentation,
       disclosure,
       conversations,
+      projectAliases,
+      editProjectAlias,
       showWorkspaceMenu,
     }),
     [
@@ -1187,6 +1261,8 @@ export function PlanASidebar(view: PluginSidebarViewProps) {
       presentation,
       disclosure,
       conversations,
+      projectAliases,
+      editProjectAlias,
       showWorkspaceMenu,
     ],
   );
@@ -1218,6 +1294,16 @@ export function PlanASidebar(view: PluginSidebarViewProps) {
           <Text style={presentation.themed.empty}>{translate("empty")}</Text>
         ) : null}
       </ScrollView>
+      {menu?.kind === "project" ? (
+        <NameDialog
+          key={menu.key}
+          initialTitle={menu.alias}
+          projectName={menu.name}
+          colors={colors}
+          onSave={(alias) => setProjectAlias(menu.key, alias)}
+          close={closeMenu}
+        />
+      ) : null}
       {menu?.kind === "conversation" ? (
         <ConversationMenu
           key={menu.task.reference.key}
@@ -1241,6 +1327,7 @@ export function PlanASidebar(view: PluginSidebarViewProps) {
           setTitlePreference={setTitlePreference}
           renameTask={lists.renameTask}
           setTask={lists.setTask}
+          markArchived={markArchived}
           removeTasks={lists.removeTasks}
           close={closeMenu}
         />
@@ -1283,14 +1370,6 @@ function HostSection({
   const groups = useMemo(
     () => (status === "online" ? hostActivity(tree.activityIndex, serverId) : undefined),
     [status, tree.activityIndex, serverId],
-  );
-  const replies = useRecentReplies(
-    serverId,
-    group.open && status === "online",
-    tree.groupRows,
-    groups?.running ?? [],
-    tree.taskKeys,
-    tree.hold,
   );
   const states = useMemo(
     () => activities.filter((activity) => groups?.[activity].length),
@@ -1345,14 +1424,6 @@ function HostSection({
       </GroupHeading>
       {group.open ? (
         <>
-          {replies.length ? (
-            <View testID={`plan-a-recent-replies-${serverId}`}>
-              <Heading label={translate("latestReplies")} presentation={presentation} />
-              {replies.map(({ key, workspace, agent }) => (
-                <WorkspaceRow key={key} reference={workspace} agentRef={agent} depth={1} tree={tree} />
-              ))}
-            </View>
-          ) : null}
           {pinned?.length ? (
             <Heading label={translate("pinned")} presentation={presentation} />
           ) : null}

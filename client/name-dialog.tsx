@@ -4,22 +4,25 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useTranslation } from "@getpaseo/plugin/client";
 import { Modal, TextInput } from "@getpaseo/plugin/client/ui";
 import { messages } from "./messages";
+import { projectLabel } from "./sidebar-titles";
 
 type Draft = { title: string } & ({ status: "editing"; failed: boolean } | { status: "saving" });
 
-interface ConversationRenameProps {
+interface NameDialogProps {
   initialTitle: string;
+  projectName?: string;
   colors: PluginTheme["colors"];
-  rename(title: string): Promise<void>;
+  onSave(title: string): Promise<void>;
   close(): void;
 }
 
-export function ConversationRename({
+export function NameDialog({
   initialTitle,
+  projectName,
   colors,
-  rename,
+  onSave,
   close,
-}: ConversationRenameProps) {
+}: NameDialogProps) {
   const { t: translate } = useTranslation(messages);
   const [draft, setDraft] = useState<Draft>({
     status: "editing",
@@ -28,7 +31,11 @@ export function ConversationRename({
   });
   const title = draft.title.trim();
   const saving = draft.status === "saving";
-  const disabled = saving || !title || title === initialTitle.trim();
+  const isProject = projectName !== undefined;
+  const disabled = saving || (!isProject && !title) || title === initialTitle.trim();
+  const action = isProject
+    ? translate(saving ? "savingAlias" : title || !initialTitle ? "saveAlias" : "clearAlias")
+    : translate(saving ? "renaming" : "rename");
   const focusOnWeb = useCallback((input: ElementRef<typeof TextInput> | null) => {
     if (!input || Platform.OS !== "web") return;
     const frame = requestAnimationFrame(() => input.focus());
@@ -47,15 +54,16 @@ export function ConversationRename({
     if (disabled) return;
     setDraft({ status: "saving", title: draft.title });
     try {
-      await rename(title);
+      await onSave(title);
       close();
     } catch {
       setDraft({ status: "editing", title: draft.title, failed: true });
     }
-  }, [close, disabled, draft.title, rename, title]);
+  }, [close, disabled, draft.title, onSave, title]);
   const themed = useMemo(
     () => ({
       input: [styles.input, { color: colors.foreground, borderColor: colors.border }],
+      preview: { color: colors.foregroundMuted },
       error: { color: colors.statusDanger },
       cancel: [styles.button, { borderColor: colors.border }, saving && styles.disabled],
       cancelText: { color: colors.foreground },
@@ -66,11 +74,12 @@ export function ConversationRename({
   );
 
   return (
-    <Modal title={translate("renameConversation")} open onOpenChange={changeOpen}>
+    <Modal title={translate(isProject ? "projectAlias" : "renameConversation")} open onOpenChange={changeOpen}>
       <Modal.Content>
         <TextInput
           ref={focusOnWeb}
-          accessibilityLabel={translate("conversationTitle")}
+          accessibilityLabel={translate(isProject ? "projectAlias" : "conversationTitle")}
+          placeholder={isProject ? translate("projectAliasHint") : undefined}
           value={draft.title}
           onChangeText={changeTitle}
           onSubmitEditing={submit}
@@ -81,9 +90,14 @@ export function ConversationRename({
           maxLength={200}
           style={themed.input}
         />
+        {isProject ? (
+          <Text style={themed.preview}>
+            {translate("projectPreview", { project: projectLabel(projectName, title) })}
+          </Text>
+        ) : null}
         {draft.status === "editing" && draft.failed ? (
           <Text accessibilityRole="alert" style={themed.error}>
-            {translate("renameFailed")}
+            {translate(isProject ? "aliasSaveFailed" : "renameFailed")}
           </Text>
         ) : null}
         <View style={styles.actions}>
@@ -101,7 +115,7 @@ export function ConversationRename({
             disabled={disabled}
             style={themed.submit}
           >
-            <Text style={themed.submitText}>{translate(saving ? "renaming" : "rename")}</Text>
+            <Text style={themed.submitText}>{action}</Text>
           </Pressable>
         </View>
       </Modal.Content>

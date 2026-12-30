@@ -58,6 +58,7 @@ export function ConversationMenu({
   prefersTitle,
   setTitlePreference,
   renameTask,
+  markArchived,
   removeTasks,
   close,
 }: {
@@ -75,6 +76,7 @@ export function ConversationMenu({
   setTitlePreference(reference: AgentRef, title: string | null): Promise<void>;
   renameTask(reference: AgentRef, title: string): Promise<void>;
   setTask(task: LongTermTask, action: TaskAction): Promise<void>;
+  markArchived(reference: AgentRef, workspaceKey?: string): void;
   removeTasks(references: readonly AgentRef[]): Promise<void>;
   close(): void;
 }) {
@@ -84,6 +86,7 @@ export function ConversationMenu({
   const { anchor, task, workspaceMenu } = selection;
   const agent = useAgent(task.reference, (snapshot) => ({
     title: snapshot.title,
+    workspaceKey: snapshot.workspace.key,
     available: isConversationAvailable(snapshot),
   }));
   const available = agent?.available ?? historyAvailable;
@@ -142,8 +145,9 @@ export function ConversationMenu({
   const archive = useCallback(async () => {
     const result = await paseo.agents.ref(task.reference).archive();
     if (!result?.archivedAt) throw new Error("Conversation was not archived");
+    markArchived(task.reference, agent?.workspaceKey);
     await removeTasks([task.reference]);
-  }, [paseo, removeTasks, task.reference]);
+  }, [paseo, markArchived, removeTasks, task.reference, agent?.workspaceKey]);
 
   if (action === "rename" && nativeRename) {
     return (

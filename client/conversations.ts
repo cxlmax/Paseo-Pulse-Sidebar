@@ -65,25 +65,28 @@ export function orderSidebarRows(
   workspaces: readonly Group<WorkspaceRef>[],
   index: ReturnType<typeof conversationIndex>,
   activity: ActivityIndex,
+  archiveOnly: ReadonlySet<string>,
 ) {
   const activeProjects = new Set<string>();
   const pinned = new Set<string>();
   const workspaceIndex = new Map<string, readonly WorkspaceRef[]>();
   const groupRows = new Map<string, readonly SidebarRow[]>();
   for (const group of workspaces) {
-    workspaceIndex.set(group.key, group.items);
+    const items = group.items.filter((workspace) => !archiveOnly.has(workspace.key));
+    if (!items.length) continue;
+    workspaceIndex.set(group.key, items);
     if (group.key.startsWith("pinned:")) {
-      for (const workspace of group.items) pinned.add(workspace.key);
+      for (const workspace of items) pinned.add(workspace.key);
     }
   }
-  for (const group of workspaces) {
-    const pinnedGroup = group.key.startsWith("pinned:");
-    const project = !pinnedGroup && !group.key.startsWith("unassigned:");
+  for (const [groupKey, items] of workspaceIndex) {
+    const pinnedGroup = groupKey.startsWith("pinned:");
+    const project = !pinnedGroup && !groupKey.startsWith("unassigned:");
     const rows: SidebarRow[] = [];
-    for (const workspace of group.items) {
+    for (const workspace of items) {
       if (project && (activity.has(activityKey("workspace", workspace.key, "running")) ||
           activity.has(activityKey("workspace", workspace.key, "attention")))) {
-        activeProjects.add(group.key);
+        activeProjects.add(groupKey);
       }
       const list = index.agents.get(workspace.key);
       if (!list?.length || (project && pinned.has(workspace.key))) {
@@ -101,7 +104,7 @@ export function orderSidebarRows(
       if (!before || !after) return Number(Boolean(after)) - Number(Boolean(before));
       return index.compare(before, after);
     });
-    groupRows.set(group.key, rows);
+    groupRows.set(groupKey, rows);
   }
   const projectIndex = new Map(
     projects.map((group) => [group.key, activeFirst(group.items, activeProjects)] as const),

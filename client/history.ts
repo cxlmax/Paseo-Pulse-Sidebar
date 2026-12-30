@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getPaseoClient, type AgentRef, type PluginHostSummary, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { onSidebarResume } from "./resume";
 
@@ -29,22 +29,43 @@ export function historyRow(hostId: string, agent: Agent): HistoryRow | undefined
   };
 }
 
-type Rows = ReadonlyMap<string, HistoryRow>;
+interface ArchivedRow {
+  reference: AgentRef;
+  archived: true;
+  workspaceKey?: string;
+}
 
-function sameRow(left: HistoryRow | undefined, right: HistoryRow) {
-  return left?.workspace.key === right.workspace.key && left.title === right.title &&
+type DirectoryRow = HistoryRow | ArchivedRow;
+type Rows = ReadonlyMap<string, DirectoryRow>;
+
+function directoryRow(hostId: string, agent: Agent): DirectoryRow | undefined {
+  if (!agent.archivedAt) return historyRow(hostId, agent);
+  const key = JSON.stringify([hostId, agent.id]);
+  return {
+    reference: { kind: "agent", hostId, id: agent.id, key },
+    archived: true,
+    workspaceKey: agent.workspaceId ? JSON.stringify([hostId, agent.workspaceId]) : undefined,
+  };
+}
+
+function sameRow(left: DirectoryRow | undefined, right: DirectoryRow) {
+  if (!left) return false;
+  if ("archived" in right) return "archived" in left && left.workspaceKey === right.workspaceKey;
+  if ("archived" in left) return false;
+  return left.workspace.key === right.workspace.key && left.title === right.title &&
     left.provider === right.provider && left.at === right.at && left.promptAt === right.promptAt;
 }
 
 export function watchHost(hostId: string, publish: (rows: Rows) => void) {
   let stopped = false;
+  let initialized = false;
   let rows: Rows = new Map();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let subscription: Page["subscription"];
   let detach: (() => void) | undefined;
   let loading = false;
   let pending = false;
-  const changes = new Map<string, HistoryRow | undefined>();
+  const changes = new Map<string, DirectoryRow | undefined>();
 
   function release() {
     detach?.();
@@ -60,7 +81,8 @@ export function watchHost(hostId: string, publish: (rows: Rows) => void) {
     timer = setTimeout(() => void load(), delay);
   }
 
-  function receive(key: string, row?: HistoryRow) {
+  function receive(key: string, row?: DirectoryRow) {
+    if (stopped) return;
     if (loading) changes.set(key, row);
     if (row ? sameRow(rows.get(key), row) : !rows.has(key)) return;
     const next = new Map(rows);
@@ -79,8 +101,12 @@ export function watchHost(hostId: string, publish: (rows: Rows) => void) {
       update: (message) => {
         if (stopped || message.type !== "agent_update") return;
         const update = message.payload;
-        if (update.kind === "remove") receive(JSON.stringify([hostId, update.agentId]));
-        else receive(JSON.stringify([hostId, update.agent.id]), historyRow(hostId, update.agent));
+        if (update.kind === "remove") {
+          receive(JSON.stringify([hostId, update.agentId]));
+          schedule(0);
+        } else {
+          receive(JSON.stringify([hostId, update.agent.id]), directoryRow(hostId, update.agent));
+        }
       },
       error: () => {
         release();
@@ -96,16 +122,17 @@ export function watchHost(hostId: string, publish: (rows: Rows) => void) {
       return;
     }
     loading = true;
-    const next = new Map<string, HistoryRow>();
+    const next = new Map<string, DirectoryRow>();
     const cursors = new Set<string>();
     let complete = false;
     try {
       const client = getPaseoClient(hostId);
       const page = { limit: 200 };
+      const filter = { includeArchived: true };
       let result: Page;
       if (!subscription) {
         try {
-          result = await client.agents.list({ page, subscribe: {} });
+          result = await client.agents.list({ page, filter, subscribe: {} });
           if (stopped) {
             await result.subscription?.release();
             return;
@@ -114,12 +141,12 @@ export function watchHost(hostId: string, publish: (rows: Rows) => void) {
         } catch {
           if (stopped) return;
           release();
-          result = await client.agents.list({ page });
+          result = await client.agents.list({ page, filter });
         }
-      } else result = await client.agents.list({ page });
+      } else result = await client.agents.list({ page, filter });
       while (!stopped) {
         for (const { agent } of result.entries) {
-          const row = historyRow(hostId, agent);
+          const row = directoryRow(hostId, agent);
           if (!row) continue;
           const key = row.reference.key;
           const previous = rows.get(key);
@@ -129,14 +156,15 @@ export function watchHost(hostId: string, publish: (rows: Rows) => void) {
         if (!cursor) break;
         if (cursors.has(cursor)) throw new Error("Repeated history cursor");
         cursors.add(cursor);
-        result = await client.agents.list({ page: { ...page, cursor } });
+        result = await client.agents.list({ page: { ...page, cursor }, filter });
       }
       if (stopped) return;
       for (const [key, row] of changes) {
         if (row) next.set(key, row);
         else next.delete(key);
       }
-      if (rows.size !== next.size || [...next].some(([key, row]) => rows.get(key) !== row)) {
+      if (!initialized || rows.size !== next.size || [...next].some(([key, row]) => rows.get(key) !== row)) {
+        initialized = true;
         rows = next;
         publish(rows);
       }
@@ -153,42 +181,69 @@ export function watchHost(hostId: string, publish: (rows: Rows) => void) {
 
   const detachResume = onSidebarResume(() => schedule(0));
   void load();
-  return () => {
-    stopped = true;
-    detachResume();
-    clearTimeout(timer);
-    release();
+  return {
+    markArchived(reference: AgentRef, workspaceKey?: string) {
+      const previous = rows.get(reference.key);
+      const known = previous && ("archived" in previous ? previous.workspaceKey : previous.workspace.key);
+      receive(reference.key, { reference, archived: true, workspaceKey: workspaceKey ?? known });
+    },
+    stop() {
+      stopped = true;
+      detachResume();
+      clearTimeout(timer);
+      release();
+    },
   };
 }
 
 export function useHistory(hosts: readonly PluginHostSummary[]) {
   const online = JSON.stringify(hosts.filter((host) => host.status === "online").map((host) => host.serverId).sort());
-  const watchers = useRef(new Map<string, () => void>());
-  const [history, setHistory] = useState<Rows>(new Map());
+  const watchers = useRef(new Map<string, ReturnType<typeof watchHost>>());
+  const [directory, setDirectory] = useState<Rows>(new Map());
   useEffect(() => {
     const ids = new Set<string>(JSON.parse(online));
     const active = watchers.current;
-    function replace(hostId: string, rows: Rows) {
-      setHistory((previous) => {
+    function replace(hostId: string, rows?: Rows) {
+      setDirectory((previous) => {
         const next = new Map(previous);
-        for (const [key, row] of next) if (row.reference.hostId === hostId) next.delete(key);
-        for (const [key, row] of rows) next.set(key, row);
+        for (const [key, row] of next) {
+          if (row.reference.hostId === hostId && (rows || !("archived" in row))) next.delete(key);
+        }
+        if (rows) {
+          for (const [key, row] of rows) next.set(key, row);
+        }
         return next;
       });
     }
-    for (const [id, stop] of active) {
+    for (const [id, watcher] of active) {
       if (ids.has(id)) continue;
-      stop();
+      watcher.stop();
       active.delete(id);
-      replace(id, new Map());
+      replace(id);
     }
     for (const id of ids) {
       if (!active.has(id)) active.set(id, watchHost(id, (rows) => replace(id, rows)));
     }
   }, [online]);
   useEffect(() => () => {
-    for (const stop of watchers.current.values()) stop();
+    for (const watcher of watchers.current.values()) watcher.stop();
     watchers.current.clear();
   }, []);
-  return history;
+  const markArchived = useCallback((reference: AgentRef, workspaceKey?: string) => {
+    watchers.current.get(reference.hostId)?.markArchived(reference, workspaceKey);
+  }, []);
+  return useMemo(() => {
+    const history = new Map<string, HistoryRow>();
+    const archivedKeys = new Set<string>();
+    const workspacesWithArchives = new Set<string>();
+    for (const [key, row] of directory) {
+      if ("archived" in row) {
+        archivedKeys.add(key);
+        if (row.workspaceKey) workspacesWithArchives.add(row.workspaceKey);
+      } else {
+        history.set(key, row);
+      }
+    }
+    return { history, archivedKeys, workspacesWithArchives, markArchived };
+  }, [directory, markArchived]);
 }

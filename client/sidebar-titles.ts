@@ -9,6 +9,10 @@ export type TitleNames = ReadonlyMap<string, string>;
 type TaskTitles = Pick<ReturnType<typeof useTaskLists>, "tasks" | "recentOrder" | "snapshots">;
 const defaults = sidebarTitles.schema.parse({});
 
+export function projectLabel(name: string, alias?: string) {
+  return alias ? `${alias}(${name})` : name;
+}
+
 export function conversationTitles(
   preferences: TitlePreferences,
   { tasks, recentOrder, snapshots }: TaskTitles,
@@ -50,12 +54,21 @@ export function useSidebarTitles({ tasks, recentOrder, snapshots }: TaskTitles) 
     };
   }, []);
 
-  const setTitlePreference = useCallback(async (reference: AgentRef, title: string | null) => {
-    const key = taskKey(reference);
+  const updatePreferences = useCallback(async (update: (next: TitlePreferences) => void) => {
     for (let attempt = 0; attempt < 4; attempt++) {
       const state = await read({});
       if (state.status !== "ready") throw new Error(state.error);
       const next = sidebarTitles.schema.parse(state.values);
+      update(next);
+      if (await save(next, state.revision)) return;
+    }
+    await reload();
+    throw new Error("Could not save sidebar title preference");
+  }, [read, reload, save]);
+
+  const setTitlePreference = useCallback((reference: AgentRef, title: string | null) => {
+    const key = taskKey(reference);
+    return updatePreferences((next) => {
       if (title === null) {
         delete next.names[key];
         next.previews[key] = true;
@@ -63,11 +76,16 @@ export function useSidebarTitles({ tasks, recentOrder, snapshots }: TaskTitles) 
         next.names[key] = title.trim();
         delete next.previews[key];
       }
-      if (await save(next, state.revision)) return;
-    }
-    await reload();
-    throw new Error("Could not save sidebar title preference");
-  }, [read, reload, save]);
+    });
+  }, [updatePreferences]);
 
-  return { names, setTitlePreference };
+  const setProjectAlias = useCallback((key: string, alias: string) => {
+    return updatePreferences((next) => {
+      const trimmed = alias.trim();
+      if (trimmed) next.projectAliases[key] = trimmed;
+      else delete next.projectAliases[key];
+    });
+  }, [updatePreferences]);
+
+  return { names, setTitlePreference, projectAliases: preferences.projectAliases, setProjectAlias };
 }

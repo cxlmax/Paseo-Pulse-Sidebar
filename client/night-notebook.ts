@@ -42,6 +42,12 @@ export const nightNotebookTasks = {
     border: "#609381",
     title: "#b8e0c7",
   },
+  latest: {
+    background: "#30263f",
+    pressed: "#403153",
+    border: "#9072b3",
+    title: "#decbfa",
+  },
 };
 
 export const nightNotebookFlash = "#cb756d";
@@ -56,6 +62,12 @@ export const nightNotebookStickers = {
   recent: {
     svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
       <path d="M6.1 10.6 8 4.7m3.6 8.7 6.6-6.8m-4 11.4 6.5-2.5" fill="none" stroke="#a8e3bc" stroke-width="2.1" stroke-linecap="round"/>
+    </svg>`,
+  },
+  latest: {
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+      <path d="M5 4.5h14a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5h-7l-5 3v-3H5A2.5 2.5 0 0 1 2.5 15V7A2.5 2.5 0 0 1 5 4.5Z" fill="#8561aa" stroke="#e3cbff" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M7.5 11h.1m4.4 0h.1m4.4 0h.1" stroke="#f4eaff" stroke-width="2.4" stroke-linecap="round"/>
     </svg>`,
   },
   unread: {

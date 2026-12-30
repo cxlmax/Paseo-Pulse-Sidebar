@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { getPaseoClient, type AgentRef } from "@getpaseo/plugin/client";
-import type { ActivityRef } from "./activity-summary";
+import { getPaseoClient, type AgentRef, type PluginHostSummary } from "@getpaseo/plugin/client";
+import { activityKey, type ActivityIndex } from "./activity-summary";
 import type { SidebarRow } from "./conversations";
 import { timelinePages } from "./message-preview";
 import { taskKey } from "./task-list";
@@ -8,19 +8,26 @@ import { taskKey } from "./task-list";
 type Candidate = SidebarRow & { agent: AgentRef; running: boolean };
 type Candidates = ReadonlyMap<string, Candidate>;
 type Timeline = Parameters<typeof timelinePages>[0];
+type Hosts = ReadonlyMap<string, PluginHostSummary>;
+const recentTaskLimit = 15;
 
 export function replyCandidates(
-  hostId: string,
+  hosts: Hosts,
   groups: ReadonlyMap<string, readonly SidebarRow[]>,
-  running: readonly ActivityRef[],
+  activity: ActivityIndex,
   taskKeys: ReadonlySet<string>,
 ) {
-  const active = new Set(running.map((item) => item.key));
+  const active = new Set<string>();
+  for (const hostId of hosts.keys()) {
+    const running = activity.get(activityKey("host", hostId, "running")) ?? [];
+    for (const item of running) active.add(item.key);
+  }
   const candidates = new Map<string, Candidate>();
   for (const group of groups.values()) {
     for (const row of group) {
       const agent = row.agent;
-      if (agent?.hostId !== hostId || candidates.has(agent.key) || taskKeys.has(taskKey(agent))) continue;
+      if (!agent || hosts.get(agent.hostId)?.status !== "online") continue;
+      if (candidates.has(agent.key) || taskKeys.has(taskKey(agent))) continue;
       candidates.set(agent.key, { ...row, agent, running: active.has(agent.key) });
     }
   }
@@ -64,7 +71,7 @@ export function trackReplies(publish: (keys: string[]) => void) {
   const records = new Map<string, ReplyRecord>();
   let candidates: Candidates = new Map();
   let visible: string[] = [];
-  let active = 0;
+  const requestsByHost = new Map<string, number>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let paused = true;
   let generation = 0;
@@ -73,7 +80,7 @@ export function trackReplies(publish: (keys: string[]) => void) {
     const keys = [...records]
       .filter(([, record]) => record.reply.at > 0)
       .sort(([left, before], [right, after]) => after.reply.at - before.reply.at || left.localeCompare(right))
-      .slice(0, 5)
+      .slice(0, recentTaskLimit)
       .map(([key]) => key);
     if (keys.length === visible.length && keys.every((key, index) => key === visible[index])) return;
     visible = keys;
@@ -85,7 +92,7 @@ export function trackReplies(publish: (keys: string[]) => void) {
     const request = generation;
     const cancelled = () => generation !== request || records.get(agent.key) !== record;
     record.loading = true;
-    active++;
+    requestsByHost.set(agent.hostId, (requestsByHost.get(agent.hostId) ?? 0) + 1);
     try {
       await Promise.resolve();
       if (cancelled()) return;
@@ -97,25 +104,27 @@ export function trackReplies(publish: (keys: string[]) => void) {
       record.retryAt = Date.now() + (running ? 3000 : 0);
       const changed = record.reply.at !== reply.at;
       record.reply = reply;
-      if (changed && (visible.length < 5 || visible.includes(agent.key) ||
-          reply.at >= records.get(visible[4])!.reply.at)) rank();
+      if (changed && (visible.length < recentTaskLimit || visible.includes(agent.key) ||
+          reply.at >= records.get(visible[recentTaskLimit - 1])!.reply.at)) rank();
     } catch {
       if (!cancelled()) record.retryAt = Date.now() + 15000;
     } finally {
       record.loading = false;
-      active--;
+      const remaining = requestsByHost.get(agent.hostId)! - 1;
+      if (remaining) requestsByHost.set(agent.hostId, remaining);
+      else requestsByHost.delete(agent.hostId);
       schedule();
     }
   }
 
   function schedule() {
     clearTimeout(timer);
-    if (paused || active >= 2) return;
+    if (paused) return;
     const now = Date.now();
     let next = Infinity;
     for (const [key, candidate] of candidates) {
       const record = records.get(key)!;
-      if (record.loading) continue;
+      if (record.loading || (requestsByHost.get(candidate.agent.hostId) ?? 0) >= 2) continue;
       const changed = record.checked !== candidate.activityAt || record.running !== candidate.running;
       if (!changed && !candidate.running) continue;
       if (record.retryAt > now) {
@@ -123,7 +132,6 @@ export function trackReplies(publish: (keys: string[]) => void) {
         continue;
       }
       void check(candidate, record);
-      if (active >= 2) break;
     }
     if (Number.isFinite(next)) timer = setTimeout(schedule, Math.max(0, next - Date.now()));
   }
@@ -149,29 +157,24 @@ export function trackReplies(publish: (keys: string[]) => void) {
 }
 
 export function useRecentReplies(
-  hostId: string,
-  enabled: boolean,
+  hosts: Hosts,
   groups: ReadonlyMap<string, readonly SidebarRow[]>,
-  running: readonly ActivityRef[],
+  activity: ActivityIndex,
   taskKeys: ReadonlySet<string>,
   hold: boolean,
 ) {
   const [keys, setKeys] = useState<string[]>([]);
-  const tracker = useMemo(() => trackReplies(setKeys), [hostId]);
+  const tracker = useMemo(() => trackReplies(setKeys), []);
   const candidates = useMemo(
-    () => replyCandidates(hostId, groups, running, taskKeys),
-    [hostId, groups, running, taskKeys],
+    () => replyCandidates(hosts, groups, activity, taskKeys),
+    [hosts, groups, activity, taskKeys],
   );
   useEffect(() => () => tracker.pause(), [tracker]);
-  useEffect(() => {
-    if (enabled) tracker.update(candidates);
-    else tracker.pause();
-  }, [candidates, enabled, tracker]);
+  useEffect(() => tracker.update(candidates), [candidates, tracker]);
   const last = useRef(keys);
   useLayoutEffect(() => {
     if (!hold) last.current = keys;
   }, [hold, keys]);
-  if (!enabled) return [];
   return (hold ? last.current : keys).flatMap((key) => {
     const row = candidates.get(key);
     return row ? [row] : [];
